@@ -1,0 +1,12 @@
+# Install torch first for your hardware: https://pytorch.org/get-started/locally/
+# (pick the CUDA build if you have an NVIDIA GPU, otherwise the CPU build)
+torch
+torchvision
+ultralytics>=8.1   # YOLO + FastSAM
+opencv-python
+numpy
+pandas
+scikit-learn
+matplotlib
+tqdm
+scipy

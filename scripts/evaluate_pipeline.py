@@ -1,0 +1,173 @@
+"""M5: END-TO-END experiment. image -> YOLO detect -> AUTO calibration -> (filter) -> team clusters -> field positions,
+scored against your hand labels with the proposal's criteria.
+
+  python scripts/evaluate_pipeline.py --config yolo:2x2:0.15 --device auto
+Only x is anchored with your manual landmarks (auto calibration is relative; see evaluate_calibration.py). Everything
+else is automatic. Per image, the team-cluster permutation is chosen as the best of the two (clusters are unnamed).
+Success per labeled player = detected, within --thr yards (field space, 1:1 Hungarian match) AND right team cluster.
+Proposal criteria reported: (a) 'all visible players correct' images (visible = feet not flagged EST), (b) share of
+visible players within 3 yd. Reported with AND without the false-positive filter.
+"""
+import argparse, json, sys, pathlib
+import cv2
+import numpy as np
+import pandas as pd
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from scipy.optimize import linear_sum_assignment
+from src.detection import YoloDetector, FastSamDetector
+from src.autocalib import calibrate
+from src.calibration import project
+from src.filters import filter_detections, drop_sideline, sanity_filter
+from src.teams import cluster_teams
+from src.render import draw_diagram, draw_comparison
+
+
+def wilson(k, n, z=1.96):
+    """95% Wilson interval for a proportion (treats players as independent - optimistic, see image_bootstrap)."""
+    if n == 0:
+        return (np.nan, np.nan)
+    p = k / n; d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (c - h, c + h)
+
+
+def image_bootstrap(per_image_k, per_image_n, B=2000, seed=0):
+    """95% interval for the pooled rate when whole FRAMES are resampled (players in a frame are correlated, so this is the
+    honest interval)."""
+    k, n = np.asarray(per_image_k, float), np.asarray(per_image_n, float)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(k), (B, len(k)))
+    r = k[idx].sum(1) / np.maximum(n[idx].sum(1), 1)
+    return tuple(np.percentile(r, [2.5, 97.5]))
+
+
+def per_image_table(D, fp_map):
+    """One row per image: why it is (not) 'all visible players correct'. 'est' = hidden-feet (guessed) players."""
+    rows = []
+    for image, g in D.groupby("image", sort=False):
+        vis, est = g[~g["occluded"]], g[g["occluded"]]
+        rows.append(dict(image=image, players=len(g), visible=len(vis),
+                         missed_visible=int((~vis["within_thr"]).sum()),
+                         wrong_team_visible=int((vis["within_thr"] & (vis["team_ok"] == False)).sum()),
+                         missed_est=int((~est["within_thr"]).sum()), wrong_team_est=int((est["within_thr"] & (est["team_ok"] == False)).sum()),
+                         false_pos=int(fp_map.get(image, 0)), all_visible_ok=bool(vis["success"].all())))
+    return pd.DataFrame(rows)
+
+
+def score_image(dets, img, H_auto, off, L, thr, team_feature, team_algo):
+    """Returns (per_player_df, n_fp, field_pts, labels)."""
+    gt = L["players"]
+    gf = np.array([p["field"] for p in gt]); pf = project(H_auto, [d.foot for d in dets]) + [off, 0] if dets else np.zeros((0, 2))
+    labels, _ = cluster_teams(img, dets, feature=team_feature, algo=team_algo) if len(dets) >= 2 else (np.full(len(dets), -1), None)
+    D = np.linalg.norm(pf[:, None, :] - gf[None, :, :], axis=2) if len(dets) and len(gt) else np.zeros((len(dets), len(gt)))
+    C = np.where(D <= thr, D, 1e6)
+    pairs = [(i, j) for i, j in zip(*linear_sum_assignment(C)) if C[i, j] < 1e6] if C.size else []
+    # best permutation of the 2 cluster ids on matched offense/defense players
+    sc = [(labels[i], gt[j]["team"] == "offense") for i, j in pairs if gt[j]["team"] in ("offense", "defense") and labels[i] >= 0]
+    agree = sum(1 for c, o in sc if c == int(o)); flip = len(sc) - agree
+    mapping = {0: 1, 1: 0} if flip > agree else {0: 0, 1: 1}      # cluster id -> 1 if offense
+    by_gt = {j: i for i, j in pairs}
+    rows = []
+    for j, p in enumerate(gt):
+        r = dict(image=L["image"], gt_idx=j, occluded=bool(p.get("occluded", False)), team=p["team"], within_thr=j in by_gt, team_ok=np.nan)
+        if j in by_gt:
+            i = by_gt[j]
+            r["err_yd"] = float(D[i, j])
+            if p["team"] in ("offense", "defense"):
+                r["team_ok"] = bool(labels[i] >= 0 and mapping.get(int(labels[i]), -1) == int(p["team"] == "offense"))
+        r["success"] = bool(r["within_thr"] and (r["team_ok"] is True or p["team"] == "other"))
+        rows.append(r)
+    return pd.DataFrame(rows), len(dets) - len(pairs), pf, labels
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--labels", default="data/labels"); ap.add_argument("--images", default="data/selected")
+    ap.add_argument("--config", default="yolo:2x2:0.15", help="<model>:<cols>x<rows>[:<conf>]")
+    ap.add_argument("--device", default="auto"); ap.add_argument("--yolo-weights", default="yolov8m.pt")
+    ap.add_argument("--frag-contain", type=float, default=0.5, help="fragment-box suppression (1.0 = off)")
+    ap.add_argument("--thr", type=float, default=3.0)
+    ap.add_argument("--team-feature", default="palette"); ap.add_argument("--team-algo", default="kmeans")
+    ap.add_argument("--sideline-margin", type=float, default=2.0, help="drop detections whose foot is within this many yards of a sideline (0 = off)")
+    ap.add_argument("--no-sanity", action="store_true", help="turn OFF the shape sanity filter (sliver / flat / edge-fragment boxes)")
+    ap.add_argument("--use-filter", action="store_true", help="draw diagrams from filtered detections (filter is OFF by default: it removed real players)")
+    ap.add_argument("--out", default="outputs/pipeline")
+    a = ap.parse_args()
+    out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    parts = a.config.split(":"); name, t = parts[0], (parts[1] if len(parts) > 1 else "1x1")
+    cols, rows_ = (int(v) for v in t.split("x"))
+    det = YoloDetector(a.yolo_weights, device=a.device) if name == "yolo" else FastSamDetector(device=a.device)
+    det.frag_contain = a.frag_contain
+    if len(parts) > 2:
+        det.conf = float(parts[2])
+
+    results = {"no_filter": [], "filter": []}
+    fps = {"no_filter": 0, "filter": 0}
+    fp_img = {"no_filter": {}, "filter": {}}
+    calib_fail, per_img = [], []
+    for f in sorted(pathlib.Path(a.labels).glob("*.json")):
+        L = json.loads(f.read_text())
+        if not L.get("players"):
+            continue
+        img = cv2.imread(str(pathlib.Path(a.images) / L["image"]))
+        res = calibrate(img)
+        if "H" not in res:
+            calib_fail.append((L["image"], res["error"]))
+            for k in results:
+                results[k].append(pd.DataFrame([dict(image=L["image"], gt_idx=j, occluded=bool(p.get("occluded", False)), team=p["team"],
+                                                     within_thr=False, team_ok=np.nan, success=False) for j, p in enumerate(L["players"])]))
+            continue
+        lm_px = np.array([l["px"] for l in L["landmarks"]]); lm_f = np.array([l["field"] for l in L["landmarks"]])
+        off = float(np.median(lm_f[:, 0] - project(res["H"], lm_px)[:, 0]))
+        dets = det.detect(img, tiles=(cols, rows_))
+        dets, side_dropped = drop_sideline(dets, res["H"], a.sideline_margin)
+        dets, sanity_dropped = ([d for d in dets], []) if a.no_sanity else sanity_filter(dets, img.shape)
+        kept, dropped = filter_detections(img, dets, res["H"])
+        for key, ds in (("no_filter", dets), ("filter", kept)):
+            df, nfp, pf, labels = score_image(ds, img, res["H"], off, L, a.thr, a.team_feature, a.team_algo)
+            results[key].append(df); fps[key] += nfp; fp_img[key][L["image"]] = nfp
+            if key == "filter":
+                pass
+        # diagram of what the pipeline produced (filtered): clusters colored arbitrarily
+        shown = kept if a.use_filter else dets
+        pf = project(res["H"], [d.foot for d in shown]) + [off, 0] if shown else np.zeros((0, 2))
+        labels, _ = cluster_teams(img, shown, feature=a.team_feature, algo=a.team_algo) if len(shown) >= 2 else (np.full(len(shown), -1), None)
+        stem = pathlib.Path(L["image"]).stem
+        draw_diagram([dict(field=q.tolist(), team="offense" if l == 0 else ("defense" if l == 1 else "other")) for q, l in zip(pf, labels) if l >= 0 or l == -2],
+                     out / f"{stem}_pipeline.png", title=f"{stem}: pipeline output (team colors arbitrary)")
+        dropped_reasons = pd.Series([r for _, r in dropped]).value_counts().to_dict() if dropped else {}
+        per_img.append(dict(image=L["image"], dets=len(dets), kept=len(kept), sideline_dropped=len(side_dropped),
+                        sanity_dropped=pd.Series([r for _, r in sanity_dropped]).value_counts().to_dict() if sanity_dropped else {},
+                        others=int((labels == -2).sum()), dropped=dropped_reasons))
+        vis = img.copy()
+        for d, l in zip(shown, labels):
+            x1, y1, x2, y2 = map(int, d.box)
+            cv2.rectangle(vis, (x1, y1), (x2, y2), {0: (0, 0, 220), 1: (230, 140, 0)}.get(int(l), (160, 160, 160)), 2)
+        for d in side_dropped:
+            x1, y1, x2, y2 = map(int, d.box)
+            cv2.rectangle(vis, (x1, y1), (x2, y2), (120, 120, 120), 1)
+        cv2.imwrite(str(out / f"{stem}_pipeline_overlay.jpg"), vis)
+
+    print(f"\nAUTO CALIBRATION FAILED on {len(calib_fail)}/{len(calib_fail) + len(per_img)} images: {calib_fail}" if calib_fail else
+          f"\nauto calibration succeeded on all {len(per_img)} images")
+    for key in ("no_filter", "filter"):
+        D = pd.concat(results[key], ignore_index=True)
+        vis = D[~D["occluded"]]
+        by_img = vis.groupby("image")["success"].all()
+        n = len(D)
+        print(f"\n=== {key} ===")
+        print(f"players {n} | success (found within {a.thr:g} yd AND right team): {D['success'].mean():.3f}")
+        print(f"VISIBLE-feet players {len(vis)} | success {vis['success'].mean():.3f} | within {a.thr:g} yd only {vis['within_thr'].mean():.3f}")
+        print(f"images where ALL visible players are correct: {int(by_img.sum())}/{len(by_img)}")
+        print(f"false positives total {fps[key]} | team accuracy of found offense/defense players: {D['team_ok'].dropna().mean():.3f}")
+        print(f"error of found players (yd): mean {D['err_yd'].mean():.2f}")
+        k, nv = int(vis["success"].sum()), len(vis)
+        gi = vis.groupby("image", sort=False)["success"].agg(["sum", "count"])
+        lo, hi = wilson(k, nv); blo, bhi = image_bootstrap(gi["sum"], gi["count"])
+        print(f"visible success {k}/{nv} = {k / nv:.3f} | 95% CI Wilson [{lo:.3f}, {hi:.3f}] (players independent) | frame-bootstrap [{blo:.3f}, {bhi:.3f}] (use this one)")
+    print("\nper-image breakdown (no filter): why a frame is not 'all visible correct'")
+    print(per_image_table(pd.concat(results["no_filter"], ignore_index=True), fp_img["no_filter"]).to_string(index=False))
+    print("\nper-image filter activity:"); print(pd.DataFrame(per_img).to_string(index=False))
+    pd.concat(results["filter"]).to_csv(out / "per_player_filter.csv", index=False)
+    pd.concat(results["no_filter"]).to_csv(out / "per_player_no_filter.csv", index=False)
