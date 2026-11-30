@@ -64,6 +64,11 @@ def torso_feature(img, box, top=0.2, bottom=0.6, side=0.2, kind="torso_lab"):
     raise ValueError(kind)
 
 
+TURF_MODE = "hybrid"   # "band" | "local" | "hybrid" (set from evaluate_pipeline --turf-mode)
+HYBRID_MAX_H = 75     # hybrid: absolute green band ends here so teal (>=85) survives
+HUE_TOL = 18.0   # OpenCV hue units (0-180) around the local turf hue
+
+
 def box_pixels_lab(img, box, de=18.0, ring=8):
     """Lab pixels of a box with turf removed: green-hued pixels, and anything within `de` of the local turf colour
     (median of a ring just OUTSIDE the box; falls back to the box border if the box touches the image edge)."""
@@ -84,7 +89,18 @@ def box_pixels_lab(img, box, de=18.0, ring=8):
         b = max(2, min(crop.shape[:2]) // 8)
         ref_px = np.concatenate([crop[:b].reshape(-1, 3), crop[-b:].reshape(-1, 3), crop[:, :b].reshape(-1, 3), crop[:, -b:].reshape(-1, 3)])
     ref = np.median(cv2.cvtColor(ref_px.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float), axis=0)
-    green = (hsv[:, 0] >= 25) & (hsv[:, 0] <= 100) & (hsv[:, 1] >= 15)
+    # turf = hues close to the LOCAL turf hue (ring median). A fixed 25-100 band also erased teal/cyan jerseys (hue ~90-95).
+    ref_hsv = cv2.cvtColor(ref_px.reshape(-1, 1, 3).astype(np.uint8), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    ref_h = float(np.median(ref_hsv[:, 0]))
+    dh = np.abs(hsv[:, 0].astype(float) - ref_h)
+    dh = np.minimum(dh, 180 - dh)
+    sat = hsv[:, 1] >= 15
+    if TURF_MODE == "band":        # original: fixed 25-100 band (also erases teal jerseys, hue ~90-95)
+        green = (hsv[:, 0] >= 25) & (hsv[:, 0] <= 100) & sat
+    elif TURF_MODE == "local":     # only hues near the local turf hue
+        green = (dh <= HUE_TOL) & sat
+    else:                          # hybrid: fixed band capped below teal, plus anything near the local turf hue
+        green = (((hsv[:, 0] >= 25) & (hsv[:, 0] <= HYBRID_MAX_H)) | (dh <= HUE_TOL)) & sat
     keep = ~green & (np.linalg.norm(lab - ref, axis=1) >= de)
     return lab[keep] if keep.sum() >= 20 else lab
 

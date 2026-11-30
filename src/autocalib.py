@@ -37,7 +37,7 @@ def x_at(line, y):
     return -(line[1] * y + line[2]) / line[0]
 
 
-def find_yard_lines(mask, min_len=140, max_tilt_deg=40):
+def find_yard_lines(mask, min_len=140, max_tilt_deg=55):
     segs = cv2.HoughLinesP(mask, 1, np.pi / 360, threshold=60, minLineLength=min_len, maxLineGap=25)
     if segs is None:
         return []
@@ -178,6 +178,19 @@ def row_line(r):
     return np.array([a, b, -(a * x0 + b * y0)])
 
 
+def dedupe_lines(lines, H, min_gap_px=30):
+    """Merge near-duplicate detections of one physical line (same x at mid-height, e.g. spurious lines through a
+    player pile or logo). Without this the yard-line spacing estimate collapses and every hash-row pair is rejected.
+    Keeps the best-covered line of each group."""
+    mid = H // 2
+    out = []
+    for g in sorted(lines, key=lambda g: -g["cov"]):
+        xm = x_at(g["L"], mid)
+        if all(abs(xm - x_at(k["L"], mid)) >= min_gap_px for k in out):
+            out.append(g)
+    return sorted(out, key=lambda g: x_at(g["L"], mid))
+
+
 def calibrate(img, debug=False):
     """Returns dict(H=img->field 3x3, lines, rows, inliers, info) or dict(error=...)."""
     mask = paint_mask(img)
@@ -187,6 +200,7 @@ def calibrate(img, debug=False):
         g["L"] = refine_line(mask, g)
         g["cov"] = line_coverage(mask, g["L"])
     lines = [g for g in lines if g["cov"] >= 0.55]
+    lines = dedupe_lines(lines, mask.shape[0])
     info["n_lines_after_coverage"] = len(lines)
     if len(lines) < 2:
         return dict(error="no yard lines with enough paint coverage", info=info, mask=mask, lines=lines, rows=[])
@@ -212,19 +226,50 @@ def calibrate(img, debug=False):
             fit = _fit_rows(lines, near, far)
             if fit is None:
                 continue
-            key = (fit["inliers"].sum(), rows[i]["n"] + rows[j]["n"])
+            cs = cross_score(mask, lines, rows[i]) + cross_score(mask, lines, rows[j])
+            key = (round(cs, 1), fit["inliers"].sum(), rows[i]["n"] + rows[j]["n"])   # '+' bars first: hash rows have them
             if best is None or key > best[0]:
                 best = (key, fit)
     if best is None:
         return dict(error="no plausible hash-row pair gave a fit", info=info, mask=mask, lines=lines, rows=rows)
     fit = best[1]
     n_in, n_corr = int(fit["inliers"].sum()), len(fit["inliers"])
-    info.update(n_lines_used=len(fit["items"]), gap_indices=fit["idx"], n_inliers=n_in, n_corr=n_corr)
+    info.update(cross_sum=best[0][0], n_lines_used=len(fit["items"]), gap_indices=fit["idx"], n_inliers=n_in, n_corr=n_corr)
     if n_in < 8 or n_in < 0.75 * n_corr:
         return dict(error=f"inconsistent geometry: only {n_in}/{n_corr} correspondences agree", info=info, mask=mask,
                     lines=lines, rows=rows)
     return dict(H=fit["H"], lines=lines, rows=rows, items=fit["items"], idx=fit["idx"], img_pts=fit["img_pts"],
                 fld_pts=fit["fld_pts"], inliers=fit["inliers"], info=info, mask=mask)
+
+
+def cross_score(mask, lines, row, off=(8, 13), search=5):
+    """Fraction of yard-line crossings on this row that carry a '+' bar: paint on BOTH sides of the line along the row
+    direction, beyond the line's own width, at some perpendicular offset within +-`search` px of the fitted row line (the
+    fitted row is a few px off the bar). The hash rows have these bars; sideline-tick rows and plain dash rows do not, so
+    this separates rows that every pair-fit otherwise treats as equally consistent."""
+    Lr = row_line(row)
+    d = np.asarray(row["d"], float); d = d / (np.linalg.norm(d) + 1e-9); nrm = np.array([-d[1], d[0]])
+    H, W = mask.shape[:2]
+    hit = tot = 0
+
+    def side_frac(p, sgn, w):
+        v = []
+        for t in range(off[0], off[1] + 1):
+            for dw in (-1, 0, 1):
+                q = np.asarray(p, float) + sgn * t * d + (w + dw) * nrm
+                xi, yi = int(round(q[0])), int(round(q[1]))
+                if 0 <= xi < W and 0 <= yi < H:
+                    v.append(mask[yi, xi] > 0)
+        return np.mean(v) if len(v) >= 8 else 0.0
+
+    for g in lines:
+        p = intersect(g["L"], Lr)
+        if p is None or not (0 <= p[0] < W and 0 <= p[1] < H):
+            continue
+        tot += 1
+        best = max(min(side_frac(p, -1, w), side_frac(p, 1, w)) for w in range(-search, search + 1))
+        hit += int(best >= 0.6)
+    return hit / tot if tot else 0.0
 
 
 def _fit_rows(lines, near, far):

@@ -81,6 +81,9 @@ def suppress_fragments(dets: List[Detection], contain_thr=0.5, area_ratio=0.6) -
     for d in dets:
         frag = any(o is not d and area(d.box) <= area_ratio * area(o.box)
                    and _contain(d.box, o.box) >= contain_thr for o in dets)
+        # weak duplicate: clearly smaller, mostly inside a much more confident box (typically a player's shadow)
+        frag = frag or any(o is not d and area(d.box) <= 0.7 * area(o.box)
+                           and _contain(d.box, o.box) >= 0.55 and d.score <= 0.6 * o.score for o in dets)
         if not frag:
             keep.append(d)
     return keep

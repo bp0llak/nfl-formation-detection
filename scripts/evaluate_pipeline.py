@@ -86,6 +86,7 @@ if __name__ == "__main__":
     ap.add_argument("--labels", default="data/labels"); ap.add_argument("--images", default="data/selected")
     ap.add_argument("--config", default="yolo:2x2:0.15", help="<model>:<cols>x<rows>[:<conf>]")
     ap.add_argument("--device", default="auto"); ap.add_argument("--yolo-weights", default="yolov8m.pt")
+    ap.add_argument("--turf-mode", default="hybrid", choices=["band", "local", "hybrid"], help="turf removal for team colour")
     ap.add_argument("--frag-contain", type=float, default=0.5, help="fragment-box suppression (1.0 = off)")
     ap.add_argument("--thr", type=float, default=3.0)
     ap.add_argument("--team-feature", default="palette"); ap.add_argument("--team-algo", default="kmeans")
@@ -99,6 +100,7 @@ if __name__ == "__main__":
     cols, rows_ = (int(v) for v in t.split("x"))
     det = YoloDetector(a.yolo_weights, device=a.device) if name == "yolo" else FastSamDetector(device=a.device)
     det.frag_contain = a.frag_contain
+    import src.teams as _teams; _teams.TURF_MODE = a.turf_mode
     if len(parts) > 2:
         det.conf = float(parts[2])
 

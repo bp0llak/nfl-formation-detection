@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pt
+*.zip
+venv/
+.venv/
+outputs/
+data/selected/
+data/test_frames/
+data/test2_frames/
+data/used_frames/
