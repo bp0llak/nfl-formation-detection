@@ -4,6 +4,6 @@ __pycache__/
 *.zip
 venv/
 .venv/
-outputs/
+outputs/training
 # data/selected/
 # data/used_frames/
