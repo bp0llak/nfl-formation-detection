@@ -85,7 +85,7 @@ def refine_line(mask, g, band=9, n_rows=24):
     return np.array([a, b, -(a * x0 + b * y0)])
 
 
-def line_coverage(mask, L, band=3, step=4):
+def line_coverage(mask, L, band=3, step=4, valid=None):
     """Fraction of image rows where paint sits within +-band px of the line (real yard lines ~0.6-1.0, occluded less)."""
     H, W = mask.shape
     hit = tot = 0
@@ -93,10 +93,28 @@ def line_coverage(mask, L, band=3, step=4):
         x0 = x_at(L, y)
         if not (0 <= x0 < W):
             continue
+        if valid is not None and not valid[y, int(x0)]:        # outside the (rotated) picture: not evidence either way
+            continue
         tot += 1
         lo, hi = int(max(0, x0 - band)), int(min(W, x0 + band + 1))
         hit += bool(mask[y, lo:hi].any())
     return hit / tot if tot > 20 else 0.0
+
+
+def turf_fraction(hsv, L, valid=None, off=9, step=4):
+    """Fraction of sampled rows where the pixels `off` px left AND right of the line are grass-coloured. Real yard lines
+    lie on turf (~0.95+); end-zone lettering, crowd edges and the sideline band do not."""
+    H, W = hsv.shape[:2]
+    v = []
+    for y in range(0, H, step):
+        x0 = x_at(L, y)
+        if not (off <= x0 < W - off - 1):
+            continue
+        if valid is not None and not valid[y, int(x0)]:
+            continue
+        ok = [25 <= hsv[y, int(x0) + d, 0] <= 95 and hsv[y, int(x0) + d, 1] > 40 for d in (-off, off)]
+        v.append(np.mean(ok))
+    return float(np.mean(v)) if len(v) > 20 else 0.0
 
 
 def _line_dir_at(lines, x, y):
@@ -191,20 +209,25 @@ def dedupe_lines(lines, H, min_gap_px=30):
     return sorted(out, key=lambda g: x_at(g["L"], mid))
 
 
-def calibrate(img, debug=False):
-    """Returns dict(H=img->field 3x3, lines, rows, inliers, info) or dict(error=...)."""
+def _calibrate_core(img, max_slope=0.45, valid=None, min_turf=0.0):
+    """Calibration assuming the yard lines are within 55 deg of vertical in `img`."""
     mask = paint_mask(img)
     lines = find_yard_lines(mask)
     info = dict(n_lines_raw=len(lines))
     for g in lines:
         g["L"] = refine_line(mask, g)
-        g["cov"] = line_coverage(mask, g["L"])
+        g["cov"] = line_coverage(mask, g["L"], valid=valid)
     lines = [g for g in lines if g["cov"] >= 0.55]
+    if min_turf > 0:                       # rotated pass: keep only lines that run over grass (drops end-zone art, crowd, sideline band)
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        for g in lines:
+            g["turf"] = turf_fraction(hsv, g["L"], valid)
+        lines = [g for g in lines if g["turf"] >= min_turf]
     lines = dedupe_lines(lines, mask.shape[0])
     info["n_lines_after_coverage"] = len(lines)
     if len(lines) < 2:
         return dict(error="no yard lines with enough paint coverage", info=info, mask=mask, lines=lines, rows=[])
-    rows = find_hash_rows(mask, lines)
+    rows = find_hash_rows(mask, lines, max_slope=max_slope)
     info["n_rows"] = len(rows)
     info["row_inliers"] = [r["n"] for r in rows]
     if len(rows) < 2:
@@ -223,7 +246,11 @@ def calibrate(img, debug=False):
             if unit_px is not None and not (0.25 * unit_px <= sep <= 1.0 * unit_px):
                 continue
             near, far = sorted((rows[i], rows[j]), key=lambda r: -r["p0"][1])    # lower in image = nearer the camera
-            fit = _fit_rows(lines, near, far)
+            fit = _fit_rows(lines, near, far, "median")
+            if fit is None or not (fit["inliers"].sum() >= 8 and fit["inliers"].sum() >= 0.75 * len(fit["inliers"])):
+                alt = _fit_rows(lines, near, far, "projective")          # spurious-line-robust numbering, only as a rescue
+                if alt is not None:
+                    fit = alt
             if fit is None:
                 continue
             cs = cross_score(mask, lines, rows[i]) + cross_score(mask, lines, rows[j])
@@ -235,9 +262,14 @@ def calibrate(img, debug=False):
     fit = best[1]
     n_in, n_corr = int(fit["inliers"].sum()), len(fit["inliers"])
     info.update(cross_sum=best[0][0], n_lines_used=len(fit["items"]), gap_indices=fit["idx"], n_inliers=n_in, n_corr=n_corr)
-    if n_in < 8 or n_in < 0.75 * n_corr:
+    strict_ok = n_in >= 8 and n_in >= 0.75 * n_corr
+    # 3-5 lines (6-7 correspondences) are accepted only if EVERY correspondence agrees, >=3 lines survived the spacing
+    # check, and the row pair carries '+' bars at both rows' crossings (hash rows, not sideline ticks).
+    relaxed_ok = n_in >= 6 and n_in == n_corr and len(fit["items"]) >= 3 and best[0][0] >= 1.0
+    if not (strict_ok or relaxed_ok):
         return dict(error=f"inconsistent geometry: only {n_in}/{n_corr} correspondences agree", info=info, mask=mask,
                     lines=lines, rows=rows)
+    info["relaxed_gate"] = bool(not strict_ok)
     return dict(H=fit["H"], lines=lines, rows=rows, items=fit["items"], idx=fit["idx"], img_pts=fit["img_pts"],
                 fld_pts=fit["fld_pts"], inliers=fit["inliers"], info=info, mask=mask)
 
@@ -272,7 +304,60 @@ def cross_score(mask, lines, row, off=(8, 13), search=5):
     return hit / tot if tot else 0.0
 
 
-def _fit_rows(lines, near, far):
+def _assign_indices(xs, tol=0.18):
+    """Assign each line (sorted image x along a hash row) its 5-yd index, dropping spurious lines.
+    Equally spaced yard lines map to image x through a 1-D projective function x = (a k + b) / (c k + 1) of the index k.
+    Every triple of lines with hypothesised index gaps (g1, g2) in 1..3 determines it exactly; the hypothesis under which
+    the MOST other lines land on integer indices wins (ties: smaller gaps). Lines that do not land on an integer
+    (end-zone art, media, scoreboards, a line merged from two) get None instead of corrupting the spacing."""
+    n = len(xs)
+    if n < 3:
+        return list(range(n)) if n == 2 else [None] * n
+    best = None
+    for i in range(n):
+        for j in range(i + 1, n):
+            for k in range(j + 1, n):
+                for g1 in (1, 2, 3):
+                    for g2 in (1, 2, 3):
+                        ks = np.array([0.0, g1, g1 + g2])
+                        px = xs[[i, j, k]]
+                        A = np.stack([ks, np.ones(3), -ks * px], 1)
+                        try:
+                            a, b, c = np.linalg.solve(A, px)
+                        except np.linalg.LinAlgError:
+                            continue
+                        den = a - c * xs
+                        if np.any(np.abs(den) < 1e-9):
+                            continue
+                        kk = (xs - b) / den
+                        r = np.round(kk)
+                        res = np.abs(kk - r)
+                        ok = res < tol
+                        if len(set(r[ok].tolist())) < ok.sum() or not (ok[i] and ok[j] and ok[k]):
+                            continue                     # two lines on one index, or the triple itself inconsistent
+                        order = np.argsort(r[ok])
+                        if np.any(np.diff(xs[ok][order]) <= 0):
+                            continue                     # indices must increase with x
+                        key = (int(ok.sum()), -(g1 + g2), -float(res[ok].sum()))
+                        if best is None or key > best[0]:
+                            best = (key, [int(r[m]) if ok[m] else None for m in range(n)])
+    if best is None:
+        return [None] * n
+    return best[1]
+
+
+def _median_gap_indices(xs):
+    """Original index assignment: round each gap to a whole number of median-gap units (no spurious-line rejection)."""
+    gaps = np.diff(xs)
+    unit = np.median(gaps)
+    idx, k = [0], 0
+    for g_ in gaps:
+        k += max(1, int(round(g_ / unit)))
+        idx.append(k)
+    return idx
+
+
+def _fit_rows(lines, near, far, mode="median"):
     """Homography from yard-line x hash-row intersections for one candidate row pair. None if it cannot be built."""
     Ln, Lf = row_line(near), row_line(far)
     items = []
@@ -292,12 +377,14 @@ def _fit_rows(lines, near, far):
     if len(items) < 2:
         return None
     xs = np.array([t[0] for t in items])
-    gaps = np.diff(xs)
-    unit = np.median(gaps)
-    idx, k = [0], 0
-    for g_ in gaps:
-        k += max(1, int(round(g_ / unit)))
-        idx.append(k)
+    idx = _median_gap_indices(xs) if mode == "median" else _assign_indices(xs)
+    keep = [i for i, k in enumerate(idx) if k is not None]
+    if len(keep) < 2:
+        return None
+    items = [items[i] for i in keep]
+    idx = [idx[i] for i in keep]
+    k0 = min(idx)
+    idx = [k - k0 for k in idx]
     img_pts, fld_pts = [], []
     for (x, pn, pf, g), kk in zip(items, idx):
         img_pts += [pn, pf]
@@ -331,3 +418,85 @@ def draw_calibration(img, res, x_range=(-10, 120), step=5):
     for p, ok in zip(res["img_pts"], res["inliers"]):
         cv2.circle(vis, tuple(int(v) for v in p), 5, (0, 255, 0) if ok else (0, 0, 255), -1)
     return vis
+
+
+def _dominant_line_angles(img, n=3, min_len=140):
+    """Candidate yard-line directions (deg from vertical, signed, + = top leans right) from long Hough segments,
+    strongest first. Used for goal-line / corner-camera views where the yard lines are far from vertical."""
+    mask = paint_mask(img)
+    segs = cv2.HoughLinesP(mask, 1, np.pi / 360, threshold=60, minLineLength=min_len, maxLineGap=25)
+    if segs is None:
+        return []
+    hist = {}
+    for x1, y1, x2, y2 in segs.reshape(-1, 4):
+        if y2 < y1:
+            x1, y1, x2, y2 = x2, y2, x1, y1
+        ang = np.degrees(np.arctan2(-(x2 - x1), (y2 - y1)))        # angle of the line's upward direction from vertical
+        if abs(ang) < 20 or abs(ang) > 80:                         # near-vertical already handled; near-horizontal = sideline/rows
+            continue
+        b = int(round(ang / 4.0))
+        hist[b] = hist.get(b, 0.0) + np.hypot(x2 - x1, y2 - y1)
+    peaks = []
+    for b, w in sorted(hist.items(), key=lambda t: -t[1]):
+        if all(abs(b - p) > 2 for p, _ in peaks):
+            peaks.append((b, w))
+    return [4.0 * b for b, _ in peaks[:n]]
+
+
+def _rotated(img, ang_deg):
+    """Rotate img by ang_deg about its centre onto an enlarged canvas. Returns (img_rot, M3, valid_mask) with M3: original px -> rotated px."""
+    h, w = img.shape[:2]
+    c = (w / 2, h / 2)
+    M = cv2.getRotationMatrix2D(c, ang_deg, 1.0)
+    cs, sn = abs(M[0, 0]), abs(M[0, 1])
+    nw, nh = int(h * sn + w * cs), int(h * cs + w * sn)
+    M[0, 2] += nw / 2 - c[0]
+    M[1, 2] += nh / 2 - c[1]
+    out = cv2.warpAffine(img, M, (nw, nh), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
+    valid = cv2.warpAffine(np.full((h, w), 255, np.uint8), M, (nw, nh), flags=cv2.INTER_NEAREST) > 0
+    return out, np.vstack([M, [0, 0, 1]]), valid
+
+
+def plausible_view(H_img2fld, shape):
+    """Label-free sanity check on a finished fit: a sideline camera looks at the field from just outside the near
+    sideline, so the image centre must land inside the field's width and the bottom edge near the near sideline.
+    A fit built on the wrong rows or wrong line indices lands tens of yards away."""
+    h, w = shape[:2]
+    p = cv2.perspectiveTransform(np.array([[[w / 2, h / 2], [w / 2, h - 1]]], np.float64), H_img2fld).reshape(-1, 2)
+    return bool(-2 <= p[0, 1] <= 53.3 + 2 and -20 <= p[1, 1] <= 35), p[:, 1].round(1).tolist()
+
+
+def calibrate(img, debug=False):
+    """Returns dict(H=img->field 3x3, lines, rows, inliers, info) or dict(error=...).
+
+    First tries the image as-is (sideline view). If that fails, the dominant yard-line direction is estimated and the
+    image is rotated so the lines are near-vertical (goal-line / corner views), with the hash-row slope limit relaxed;
+    the best fit over the candidate rotations is kept and H is composed back to ORIGINAL pixel coordinates."""
+    res = _calibrate_core(img)
+    if "H" in res:
+        ok, ys = plausible_view(res["H"], img.shape)
+        if ok:
+            res["info"]["rot_deg"] = 0.0
+            return res
+        res = dict(error=f"implausible view (image centre / bottom edge map to y={ys} yd)", info=res["info"],
+                   mask=res.get("mask"), lines=res["lines"], rows=res["rows"])
+    best, best_key, fail, fail_lines = None, None, None, -1
+    for ang in _dominant_line_angles(img):
+        rot, M3, valid = _rotated(img, ang)
+        r = _calibrate_core(rot, max_slope=3.0, valid=valid, min_turf=0.85)
+        if "H" not in r:
+            if r["info"].get("n_lines_after_coverage", 0) > fail_lines:      # keep the most informative failure message
+                fail, fail_lines = r, r["info"]["n_lines_after_coverage"]
+                fail["info"]["rot_deg"] = float(ang)
+            continue
+        key = (r["info"].get("cross_sum", 0), r["info"]["n_inliers"])
+        if best is None or key > best_key:
+            Minv = np.linalg.inv(M3)
+            r["H"] = r["H"] @ M3                                     # original px -> field
+            if not plausible_view(r["H"], img.shape)[0]:
+                continue
+            r["img_pts"] = cv2.perspectiveTransform(r["img_pts"].reshape(-1, 1, 2), Minv).reshape(-1, 2)
+            r["info"]["rot_deg"] = float(ang)
+            r.pop("mask", None)
+            best, best_key = r, key
+    return best if best is not None else (fail if fail is not None else res)
