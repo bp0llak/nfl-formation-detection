@@ -5,13 +5,13 @@ bird's-eye diagram of the field (yards), and splits the players into the two tea
 
 ```
 frame ──► player detection ──► foot point ──► homography (image → field) ──► diagram (x, y in yards)
-          (YOLOv8, tiled)      (bottom-centre   from yard lines + hash rows       + team colour clusters
+          (YOLOv8, tiled)      (bottom-center   from yard lines + hash rows       + team colour clusters
                                 of each box)    (automatic, see Limitations)
 ```
 
 ## Status (read this first)
 
-- **Held-out result (final set): 0.80 of visible players found within 3 yd
+- **Held-out result (final set): 80% of visible players found within 3 yd
   and on the correct team (95% frame-bootstrap CI 0.61–0.94; 150/187), `band` setting.** The proposal's target was 90%. With 10 frames the
   interval includes 0.90, so the target is neither confirmed nor ruled out.
 - **Detection works and generalises:** 0.88–0.93 recall and 0.90–0.95 of players within 3 yd on frames it was not tuned on.

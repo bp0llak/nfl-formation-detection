@@ -58,7 +58,7 @@ if __name__ == "__main__":
     print(f"{len(labels)} labeled images")
 
     models, defaults, summaries, all_rows, all_fps = {}, {}, [], [], []
-    for cfg in a.configs:
+    for cfg in a.configs: # iterate through configurations, or detector models
         parts = cfg.split(":")
         name, t = parts[0], (parts[1] if len(parts) > 1 else "1x1")
         conf = float(parts[2]) if len(parts) > 2 else None
@@ -72,7 +72,7 @@ if __name__ == "__main__":
         elif name in models:
             models[name].conf = defaults[name]
         dfs, fp_dfs = [], []
-        for L in labels:
+        for L in labels: # iterate through images
             img = cv2.imread(str(pathlib.Path(a.images) / L["image"]))
             if img is None:
                 print(f"  missing image {L['image']}, skipping"); continue
