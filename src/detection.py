@@ -39,6 +39,7 @@ def field_roi(img: np.ndarray, min_green_frac: float = 0.15):
 
 
 def make_tiles(W: int, H: int, cols: int, rows: int, overlap: float = 0.25):
+    """Create overlapping tiles with overlap variable as the amount of overlap"""
     tw = W / (cols - (cols - 1) * overlap)
     th = H / (rows - (rows - 1) * overlap)
     xs = [int(round(i * tw * (1 - overlap))) for i in range(cols)]
@@ -62,6 +63,8 @@ def _contain(a, b) -> float:
 
 
 def nms(dets: List[Detection], iou_thr=0.5, contain_thr=0.8) -> List[Detection]:
+    """Sorts detections by score and only keeps a box if its IOU with anothe box is less than
+    iou_thr and IOS less than contain_thr"""
     keep: List[Detection] = []
     for d in sorted(dets, key=lambda d: d.score, reverse=True):
         if all(iou(d.box, k.box) < iou_thr and _contain(d.box, k.box) < contain_thr for k in keep):
@@ -78,7 +81,7 @@ def suppress_fragments(dets: List[Detection], contain_thr=0.5, area_ratio=0.6) -
         return list(dets)
     def area(b): return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
     keep = []
-    for d in dets:
+    for d in sorted(dets, key=lambda d: d.score, reverse=True):
         frag = any(o is not d and area(d.box) <= area_ratio * area(o.box)
                    and _contain(d.box, o.box) >= contain_thr for o in dets)
         # weak duplicate: clearly smaller, mostly inside a much more confident box (typically a player's shadow)
