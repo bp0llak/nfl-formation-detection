@@ -1,12 +1,7 @@
-"""M5: END-TO-END experiment. image -> YOLO detect -> AUTO calibration -> (filter) -> team clusters -> field positions,
+"""End-to-end experiment. image -> YOLO detect -> Auto calibration -> (filter) -> team clusters -> field positions,
 scored against your hand labels with the proposal's criteria.
 
   python scripts/evaluate_pipeline.py --config yolo:2x2:0.15 --device auto
-Only x is anchored with your manual landmarks (auto calibration is relative; see evaluate_calibration.py). Everything
-else is automatic. Per image, the team-cluster permutation is chosen as the best of the two (clusters are unnamed).
-Success per labeled player = detected, within --thr yards (field space, 1:1 Hungarian match) AND right team cluster.
-Proposal criteria reported: (a) 'all visible players correct' images (visible = feet not flagged EST), (b) share of
-visible players within 3 yd. Reported with AND without the false-positive filter.
 """
 import argparse, json, sys, pathlib
 import cv2
@@ -23,7 +18,7 @@ from src.render import draw_diagram, draw_comparison
 
 
 def wilson(k, n, z=1.96):
-    """95% Wilson interval for a proportion (treats players as independent - optimistic, see image_bootstrap)."""
+    """95% Wilson interval for a proportion"""
     if n == 0:
         return (np.nan, np.nan)
     p = k / n; d = 1 + z * z / n
@@ -33,8 +28,7 @@ def wilson(k, n, z=1.96):
 
 
 def image_bootstrap(per_image_k, per_image_n, B=2000, seed=0):
-    """95% interval for the pooled rate when whole FRAMES are resampled (players in a frame are correlated, so this is the
-    honest interval)."""
+    """95% interval for the pooled rate when whole frames are resampled"""
     k, n = np.asarray(per_image_k, float), np.asarray(per_image_n, float)
     rng = np.random.default_rng(seed)
     idx = rng.integers(0, len(k), (B, len(k)))
@@ -43,7 +37,7 @@ def image_bootstrap(per_image_k, per_image_n, B=2000, seed=0):
 
 
 def per_image_table(D, fp_map):
-    """One row per image: why it is (not) 'all visible players correct'. 'est' = hidden-feet (guessed) players."""
+    """One row per image: why it is not 'all visible players correct'"""
     rows = []
     for image, g in D.groupby("image", sort=False):
         vis, est = g[~g["occluded"]], g[g["occluded"]]
@@ -86,7 +80,7 @@ if __name__ == "__main__":
     ap.add_argument("--labels", default="data/labels"); ap.add_argument("--images", default="data/selected")
     ap.add_argument("--config", default="yolo:2x2:0.15", help="<model>:<cols>x<rows>[:<conf>]")
     ap.add_argument("--device", default="auto"); ap.add_argument("--yolo-weights", default="yolov8m.pt")
-    ap.add_argument("--turf-mode", default="hybrid", choices=["band", "local", "hybrid"], help="turf removal for team colour")
+    ap.add_argument("--turf-mode", default="hybrid", choices=["band", "local", "hybrid"], help="turf removal for team color")
     ap.add_argument("--frag-contain", type=float, default=0.5, help="fragment-box suppression (1.0 = off)")
     ap.add_argument("--thr", type=float, default=3.0)
     ap.add_argument("--team-feature", default="palette"); ap.add_argument("--team-algo", default="kmeans")

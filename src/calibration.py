@@ -1,4 +1,4 @@
-"""Image <-> field homography. Used by the manual labeler now and automatic landmarks later."""
+"""Image <-> field homography"""
 import cv2
 import numpy as np
 

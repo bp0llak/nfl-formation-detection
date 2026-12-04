@@ -1,14 +1,14 @@
-"""M3: team assignment by clustering jersey colors. Unsupervised, per image, so it adapts to any uniforms.
+"""Team assignment by clustering jersey colors
 
-Variants (selected by name so evaluate_teams.py can compare them on your labels):
+Variants:
   feature: 'torso_lab'   median Lab of the upper-middle body (default)
            'torso_lab_chroma' same, but lightness down-weighted further (shadows/glare matter less)
            'torso_pants'  torso + lower-body (pants) median, 6-D (helps when jerseys look alike but pants differ)
            'torso_hsv'    median of a hue/sat/value embedding
-  'palette'      (recommended) bag-of-colours: build a per-image palette of non-turf colours (Lab k-means, lightness
-                 down-weighted to 0.3 so shadows/glare matter less), describe each box by its colour histogram over that
-                 palette (Hellinger), then 2-means. Captures a team's colour MIXTURE (jersey+pants+helmet) instead of
-                 one median patch, which is what failed on frames with white/dark mixes. 'palette_16' = 16-colour palette.
+  'palette'      (recommended) bag-of-colors: build a per-image palette of non-turf colors (Lab k-means, lightness
+                 down-weighted to 0.3 so shadows/glare matter less), describe each box by its color histogram over that
+                 palette (Hellinger), then 2-means. Captures a team's color MIXTURE (jersey+pants+helmet) instead of
+                 one median patch, which is what failed on frames with white/dark mixes. 'palette_16' = 16-color palette.
   algo:    'kmeans' | 'gmm'   (ignored by the palette features)
 """
 import cv2
@@ -70,7 +70,7 @@ HUE_TOL = 18.0   # OpenCV hue units (0-180) around the local turf hue
 
 
 def box_pixels_lab(img, box, de=18.0, ring=8):
-    """Lab pixels of a box with turf removed: green-hued pixels, and anything within `de` of the local turf colour
+    """Lab pixels of a box with turf removed: green-hued pixels, and anything within `de` of the local turf color
     (median of a ring just OUTSIDE the box; falls back to the box border if the box touches the image edge)."""
     H, W = img.shape[:2]
     x1, y1, x2, y2 = (int(round(v)) for v in box)
@@ -121,8 +121,8 @@ OTHER = -2   # label for peeled outliers (referees, staff, odd boxes): not a tea
 
 
 def palette_cluster(img, dets, kp=12, w_l=0.3, k=2, seed=0, peel=True, max_peel=2):
-    """Bag-of-colours team clustering (see module docstring). Returns (labels, hist_features).
-    labels: 0/1 team cluster, -1 = no colour feature, -2 (OTHER) = peeled outlier.
+    """Bag-of-colors team clustering (see module docstring). Returns (labels, hist_features).
+    labels: 0/1 team cluster, -1 = no color feature, -2 (OTHER) = peeled outlier.
     Outlier peeling: a 2-team split should give two big groups (~11 each). If the smaller group has <= max(3, 15%) of the
     boxes it is not a team (typically 2-3 referees in striped shirts, or a stray box), so it is set aside as OTHER and the
     teams are re-split on the remaining boxes (up to `max_peel` rounds)."""

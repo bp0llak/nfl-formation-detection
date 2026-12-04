@@ -2,7 +2,7 @@
 
 
 def _torch():
-    import torch  # lazy so pure-numpy utilities don't require torch
+    import torch
     return torch
 
 

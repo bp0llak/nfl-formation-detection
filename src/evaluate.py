@@ -17,7 +17,7 @@ Y_BINS = [(0, 20, "err_y_lt20_near"), (20, 30, "err_y_20_30_mid"), (30, 99, "err
 
 
 def _assign(cost, gate):
-    """Hungarian assignment on cost (n_det x n_gt); pairs with cost > gate are dropped. gate: scalar or (n_det,1)."""
+    """Hungarian assignment on cost (n_det x n_gt); pairs with cost > gate are dropped; gate: scalar or (n_det,1)."""
     if cost.size == 0:
         return []
     big = 1e6

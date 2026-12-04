@@ -1,11 +1,7 @@
 """Score jersey-color team clustering against your offense/defense labels, comparing feature/cluster variants.
 
   python scripts/evaluate_teams.py --config yolo:2x2:0.15 --device auto
-  python scripts/evaluate_teams.py --variants torso_lab:kmeans torso_pants:kmeans torso_lab:gmm
-Detection runs once per image; every variant is scored on the same detections. Cluster ids are arbitrary, so accuracy
-is permutation-invariant. Only detections matched to a labeled offense/defense player are scored ('other' ignored).
---dump-crops also writes a montage per image (rows = predicted cluster, colored border = true team) so you can SEE
-why a frame fails (e.g. similar uniforms, shadows, a referee, a mislabeled player).
+Detection runs once per image. Only detections matched to a labeled offense/defense player are scored ('other' ignored).
 """
 import argparse, json, sys, pathlib
 import cv2
@@ -82,7 +78,7 @@ if __name__ == "__main__":
         truth = [L["players"][j]["team"] == "offense" for _, j in pairs]
         # isolation: no labeled player of the OPPOSING team within --iso-yd yards of this player (field coordinates).
         # In a pile, opposing linemen are ~1-2 yd apart, so a detection can be paired with the wrong neighbour and get
-        # the wrong 'true team': those cases are not colour errors, so they are scored separately.
+        # the wrong 'true team': those cases are not color errors, so they are scored separately.
         gf = np.array([p["field"] for p in L["players"]]); gteam = [p["team"] for p in L["players"]]
         iso = []
         for _, j in pairs:

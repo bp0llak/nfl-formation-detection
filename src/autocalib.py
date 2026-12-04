@@ -1,13 +1,12 @@
-"""M4 (prototype): automatic calibration from painted yard lines + hash-mark rows (sideline-style view).
+"""Automatic calibration from painted yard lines + hash-mark rows (sideline-style view).
 
 Pipeline
   1. white-paint mask (top-hat on brightness so wide white jerseys/logo are suppressed, thin paint kept)
   2. yard lines: probabilistic Hough on the mask -> near-vertical long segments -> merged into lines
   3. hash rows: small vertical-tick blobs -> RANSAC lines through their centers -> the two best near-horizontal rows
-  4. consecutive yard lines are assumed 5 yd apart (gaps from missed lines are repaired from perspective-spaced
-     positions); intersections with the 2 hash rows give 2N image<->field correspondences -> RANSAC homography.
-Field frame: x = yards, 0 at the LEFTMOST detected yard line (absolute position needs the yard numbers / one user click),
-y = yards from the near sideline (hash rows at 23.58 / 29.75).
+  4. consecutive yard lines are assumed 5 yd apart (gaps from missed lines are repaired)
+Field frame: x = yards, 0 at the LEFTMOST detected yard line (absolute position needs the yard numbers)
+y = yards from the near sideline
 """
 import cv2
 import numpy as np
@@ -65,7 +64,7 @@ def find_yard_lines(mask, min_len=140, max_tilt_deg=55):
 
 
 def refine_line(mask, g, band=9, n_rows=24):
-    """Refit a yard line from mask pixels near the hough estimate (sub-pixel-ish, robust to tilt)."""
+    """Refit a yard line from mask pixels near the hough estimate."""
     H = mask.shape[0]
     pts = []
     for y in np.linspace(0, H - 1, n_rows).astype(int):
@@ -86,7 +85,7 @@ def refine_line(mask, g, band=9, n_rows=24):
 
 
 def line_coverage(mask, L, band=3, step=4, valid=None):
-    """Fraction of image rows where paint sits within +-band px of the line (real yard lines ~0.6-1.0, occluded less)."""
+    """Fraction of image rows where paint sits within +-band px of the line."""
     H, W = mask.shape
     hit = tot = 0
     for y in range(0, H, step):
@@ -102,8 +101,7 @@ def line_coverage(mask, L, band=3, step=4, valid=None):
 
 
 def turf_fraction(hsv, L, valid=None, off=9, step=4):
-    """Fraction of sampled rows where the pixels `off` px left AND right of the line are grass-coloured. Real yard lines
-    lie on turf (~0.95+); end-zone lettering, crowd edges and the sideline band do not."""
+    """Fraction of sampled rows where the pixels `off` px left AND right of the line are grass-colored"""
     H, W = hsv.shape[:2]
     v = []
     for y in range(0, H, step):
@@ -118,7 +116,7 @@ def turf_fraction(hsv, L, valid=None, off=9, step=4):
 
 
 def _line_dir_at(lines, x, y):
-    """Direction angle (radians from +x axis, in [0,pi)) of the yard line nearest to (x, y)."""
+    """Direction angle (radians from +x axis, in [0,pi)) of the yard line nearest to (x, y)"""
     best, bd = None, 1e9
     for g in lines:
         L = g["L"]
@@ -129,8 +127,8 @@ def _line_dir_at(lines, x, y):
 
 
 def tick_candidates(mask, lines, max_dim=48, min_axis_ratio=1.7, max_angle_deg=32):
-    """Small elongated paint blobs lying ALONG the yard-line direction (hash marks are parallel to yard lines, so in a
-    tilted/rotated view they are tilted strokes, not upright boxes). Returns array of (x, y) centers."""
+    """Small elongated paint blobs lying along the yard-line direction (hash marks are parallel to yard lines, so in a
+    tilted/rotated view they are tilted strokes, not upright boxes)"""
     cnt, lab, stats, cen = cv2.connectedComponentsWithStats(mask, connectivity=8)
     pts = []
     for i in range(1, cnt):
@@ -154,7 +152,7 @@ def tick_candidates(mask, lines, max_dim=48, min_axis_ratio=1.7, max_angle_deg=3
 
 
 def find_hash_rows(mask, lines=None, n_rows=4, max_slope=0.45, min_inliers=6):
-    """RANSAC lines through tick centers -> up to n_rows candidate near-horizontal rows (hash rows, sideline ticks, ...)."""
+    """RANSAC lines through tick centers -> up to n_rows candidate near-horizontal rows"""
     pts = tick_candidates(mask, lines or [])
     rows = []
     if len(pts) < min_inliers:
@@ -198,8 +196,7 @@ def row_line(r):
 
 def dedupe_lines(lines, H, min_gap_px=30):
     """Merge near-duplicate detections of one physical line (same x at mid-height, e.g. spurious lines through a
-    player pile or logo). Without this the yard-line spacing estimate collapses and every hash-row pair is rejected.
-    Keeps the best-covered line of each group."""
+    player pile or logo). Keeps the best-covered line of each group"""
     mid = H // 2
     out = []
     for g in sorted(lines, key=lambda g: -g["cov"]):
@@ -210,7 +207,7 @@ def dedupe_lines(lines, H, min_gap_px=30):
 
 
 def _calibrate_core(img, max_slope=0.45, valid=None, min_turf=0.0):
-    """Calibration assuming the yard lines are within 55 deg of vertical in `img`."""
+    """Calibration assuming the yard lines are within 55 deg of vertical in `img`"""
     mask = paint_mask(img)
     lines = find_yard_lines(mask)
     info = dict(n_lines_raw=len(lines))
@@ -277,8 +274,7 @@ def _calibrate_core(img, max_slope=0.45, valid=None, min_turf=0.0):
 def cross_score(mask, lines, row, off=(8, 13), search=5):
     """Fraction of yard-line crossings on this row that carry a '+' bar: paint on BOTH sides of the line along the row
     direction, beyond the line's own width, at some perpendicular offset within +-`search` px of the fitted row line (the
-    fitted row is a few px off the bar). The hash rows have these bars; sideline-tick rows and plain dash rows do not, so
-    this separates rows that every pair-fit otherwise treats as equally consistent."""
+    fitted row is a few px off the bar). This separates rows that every pair-fit otherwise treats as equally consistent."""
     Lr = row_line(row)
     d = np.asarray(row["d"], float); d = d / (np.linalg.norm(d) + 1e-9); nrm = np.array([-d[1], d[0]])
     H, W = mask.shape[:2]
@@ -305,11 +301,8 @@ def cross_score(mask, lines, row, off=(8, 13), search=5):
 
 
 def _assign_indices(xs, tol=0.18):
-    """Assign each line (sorted image x along a hash row) its 5-yd index, dropping spurious lines.
-    Equally spaced yard lines map to image x through a 1-D projective function x = (a k + b) / (c k + 1) of the index k.
-    Every triple of lines with hypothesised index gaps (g1, g2) in 1..3 determines it exactly; the hypothesis under which
-    the MOST other lines land on integer indices wins (ties: smaller gaps). Lines that do not land on an integer
-    (end-zone art, media, scoreboards, a line merged from two) get None instead of corrupting the spacing."""
+    """Assign each line its 5-yd index, dropping spurious lines. Equally spaced yard lines map to image x through
+     a 1-D projective function x = (a k + b) / (c k + 1) of the index k."""
     n = len(xs)
     if n < 3:
         return list(range(n)) if n == 2 else [None] * n
@@ -347,7 +340,7 @@ def _assign_indices(xs, tol=0.18):
 
 
 def _median_gap_indices(xs):
-    """Original index assignment: round each gap to a whole number of median-gap units (no spurious-line rejection)."""
+    """Original index assignment: round each gap to a whole number of median-gap units"""
     gaps = np.diff(xs)
     unit = np.median(gaps)
     idx, k = [0], 0
@@ -358,7 +351,7 @@ def _median_gap_indices(xs):
 
 
 def _fit_rows(lines, near, far, mode="median"):
-    """Homography from yard-line x hash-row intersections for one candidate row pair. None if it cannot be built."""
+    """Homography from yard-line x hash-row intersections for one candidate row pair"""
     Ln, Lf = row_line(near), row_line(far)
     items = []
     for g in lines:
@@ -422,7 +415,7 @@ def draw_calibration(img, res, x_range=(-10, 120), step=5):
 
 def _dominant_line_angles(img, n=3, min_len=140):
     """Candidate yard-line directions (deg from vertical, signed, + = top leans right) from long Hough segments,
-    strongest first. Used for goal-line / corner-camera views where the yard lines are far from vertical."""
+    Used for goal-line / corner-camera views"""
     mask = paint_mask(img)
     segs = cv2.HoughLinesP(mask, 1, np.pi / 360, threshold=60, minLineLength=min_len, maxLineGap=25)
     if segs is None:

@@ -32,7 +32,7 @@ def draw_diagram(players, out_path, title=None):
 
 def draw_comparison(gt_players, det_field, matched_det_idx, out_path, title=None):
     """Hollow circles = hand-labeled players (colored by team). Black x = matched detections,
-    red x = false positives, so you can see detector + calibration error on the field."""
+    red x = false positives"""
     fig, ax = plt.subplots(figsize=(10, 6))
     ax.set_facecolor("#3c8d2f")
     pts = [p["field"] for p in gt_players] + [list(q) for q in det_field]

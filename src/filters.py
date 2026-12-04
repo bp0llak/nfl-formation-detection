@@ -1,7 +1,7 @@
 """False-positive filters for player detections (painted yard numbers, hash ticks, logos).
 
-Rules are deliberately CONSERVATIVE (recall is the bottleneck) and individually switchable so evaluate_pipeline.py can
-ablate them. Tuned by eye on ONE frame -> validate on your 10 labeled frames before trusting them.
+Rules are deliberately conservative and individually switchable so evaluate_pipeline.py can
+exclude them
   off_field : foot projects outside the field (needs the auto-calibration homography)
   tick      : small AND narrow box (hash tick / line fragment). Crouched linemen are small but wide, so they survive.
   number    : squat box (w/h > 1) whose pixels look like plain turf+paint (few pixels of a clearly different hue/darkness
@@ -58,9 +58,9 @@ def filter_detections(img, dets, H=None, rules=("off_field", "tick", "number"),
 
 
 def drop_sideline(dets, H, margin_yd=2.0):
-    """Remove detections whose FOOT lands within `margin_yd` of (or beyond) either sideline: coaches, staff, refs and fans
+    """Remove detections whose foot lands within `margin_yd` of (or beyond) either sideline: coaches, staff, refs and fans
     behind the boundary. Pure geometry from the calibration homography, so it needs no appearance cues.
-    margin_yd <= 0 disables it. Check the margin against your labels with scripts/check_sideline_margin.py.
+    margin_yd <= 0 disables it
     Returns (kept, dropped)."""
     if margin_yd <= 0 or not dets:
         return list(dets), []
@@ -76,8 +76,7 @@ def sanity_filter(dets, img_shape, rules=("aspect", "edge"), min_aspect=0.2, max
       aspect : width/height outside [min_aspect, max_aspect]. Standing players are ~0.3-0.7 and crouched linemen up to
                ~1.6, so slivers (<0.2) and flat boxes (>2.6, e.g. merged hash ticks / line fragments) are not players.
       edge   : box clipped by the TOP image edge (a fragment of someone mostly out of frame), or touching any edge while
-               smaller than `edge_h_frac` of a typical player height (a partial box). Full-size players cut by the left or
-               right edge are kept.
+               smaller than `edge_h_frac` of a typical player height (a partial box)
     """
     if not dets:
         return [], []

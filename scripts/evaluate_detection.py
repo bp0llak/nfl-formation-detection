@@ -1,7 +1,7 @@
-"""Score player detection against your hand labels, using your manual homography (oracle calibration).
+"""Score player detection against hand labels, using manual homography (oracle calibration).
 
   python scripts/evaluate_detection.py --configs yolo:1x1 yolo:2x2 fastsam:2x2 --device auto
-  python scripts/evaluate_detection.py --configs oracle          # harness self-test: should be perfect
+  python scripts/evaluate_detection.py --configs oracle
 
 config = <model>:<cols>x<rows>[:<conf>]   model in {yolo, fastsam, oracle}, e.g. yolo:2x2:0.15
 Outputs (in --out): summary.csv, per_player.csv, and per-image overlays + field comparison diagrams.

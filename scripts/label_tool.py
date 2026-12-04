@@ -1,10 +1,8 @@
-"""Hand-label field landmarks + player feet on the selected frames (our ground truth).
+"""Hand-label field landmarks + player feet on the selected frames (ground truth).
 
   python scripts/label_tool.py --images data/selected --out data/labels [--scale 1.25]
 
-Everything is typed INSIDE the image window (no terminal input, which froze the window on Windows).
-
-PHASE 1 - LANDMARKS (starts here)
+PHASE 1 - LANDMARKS
   Left-click a yard-line / hash-row intersection. A pink ring marks it; the top bar asks for its identity.
   Type it with the keyboard, then Enter (Backspace edits, Esc cancels):
       40R n   = 40-yard line, RIGHT half of the field (right of the 50 in the image), NEAR hash row
@@ -12,10 +10,10 @@ PHASE 1 - LANDMARKS (starts here)
   Spread 5-8 points around the field. After 4, a cyan grid of predicted yard lines / hash rows appears;
   if it doesn't line up with the paint, press u (undo) and re-do the point that looks wrong.
 PHASE 2 - PLAYERS (press p)
-  Press o / d / x to choose offense / defense / other(ref), then left-click each player's FEET.
-  If a player's feet are hidden and you are GUESSING, press e first (feet=EST): those clicks are drawn as an X and
-  scored separately. RIGHT-click an existing player to toggle seen/EST on it (to fix earlier labels).
-KEYS  l landmarks | p players | o d x team | e est-feet mode | u undo | s save+next | k skip | q quit
+  Press o / d / x to choose offense / defense / other(ref), then left-click each player's feet.
+  If a player's feet are hidden and you are estimating, press e first (feet=EST): those clicks are drawn as an X and
+  scored separately.
+KEYS:  l landmarks | p players | o d x team | e est-feet mode | u undo | s save+next | k skip | q quit
 Re-open saved images with --edit [--only 57584_000336] to fix or flag labels.
 """
 import argparse, json, sys, pathlib, traceback
@@ -44,7 +42,7 @@ def try_fit(lm):
 
 
 def handle_typing(st, k):
-    """Process one keypress while a landmark identity is being typed. k = cv2.waitKey value (-1 = none)."""
+    """Process one keypress while a landmark identity is being typed"""
     if k == -1:
         return
     k &= 0xFF
@@ -105,7 +103,7 @@ def draw_overlay(img, lm, pl, team, phase, scale, H=None, pending=None, typing=N
 
 
 def on_click(st, ev, x, y, scale):
-    """Mouse logic. Left: add landmark candidate / player. Right (players phase): toggle EST feet on nearest player."""
+    """Mouse logic"""
     if st["pending"] is not None:
         return
     px = [x / scale, y / scale]

@@ -1,16 +1,16 @@
-"""M0: load an extracted frame (PNG) or a video frame plus whatever ground truth exists.
+"""Loads an extracted frame (PNG) or a video frame plus whatever ground truth exists.
 
 Works with the 'NFL-ID: Extracted Frames' images, named
     {gameKey}_{playID}_{Sideline|Endzone}_{frame:03d}.png   e.g. 57584_000336_Sideline_001.png
 Ground truth is OPTIONAL: if the competition CSVs are not available, helmets/tracking
 come back as None and the image still loads (detection experiments still work).
 
-Column names below come from my memory of the NFL competitions, so every lookup is
-defensive; run scripts/inspect_dataset.py to see what is really in your files.
-Expected (any subset) under DATA_DIR:
+Expected (any subset) under /data/:
     train_labels.csv                 helmet GT boxes: video, frame, label, left, top, width, height
     train_player_tracking.csv        gameKey, playID, player, time, x, y, ..., event
     train_video_metadata.csv         video, view, start_time, snap_time   (or train_baseline_video_metadata.csv)
+
+Note: Unused on current dataset due to unaccessibility with original dataset
 """
 import re
 from dataclasses import dataclass

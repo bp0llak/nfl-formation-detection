@@ -1,7 +1,7 @@
-"""M1: player detection. Two interchangeable backends, same output format.
+"""Player detection
 
 `foot` = bottom-center of the box (ground-contact approximation from the proposal).
-Sideline/all-22 style frames have small players (~35-70 px tall at 720p), so both
+Sideline style frames have small players (~35-70 px tall at 720p), so both
 detectors support tiled inference (`tiles=(cols, rows)`): each overlapping tile is
 upscaled by the model, then results are merged with NMS.
 """

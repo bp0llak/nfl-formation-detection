@@ -1,9 +1,6 @@
-"""Experiment 3: automatic calibration vs your manual landmarks.
+"""Calibration evaluation: automatic calibration vs manual landmarks.
 
   python scripts/evaluate_calibration.py --save-overlays
-Auto calibration only knows x RELATIVE to its leftmost yard line, so the constant x offset is removed using YOUR manual
-landmarks (this is the part yard-number OCR / one user click would supply later). Reported error is what is left:
-the yard error of auto-detected geometry. Also reports offset mod 5 (should be ~0: line indexing consistent with yours).
 """
 import argparse, json, sys, pathlib
 import cv2
