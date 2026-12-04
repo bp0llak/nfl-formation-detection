@@ -108,11 +108,16 @@ if __name__ == "__main__":
     fps = {"no_filter": 0, "filter": 0}
     fp_img = {"no_filter": {}, "filter": {}}
     calib_fail, per_img = [], []
+    skipped_no_players, missing_images = [], []
     for f in sorted(pathlib.Path(a.labels).glob("*.json")):
         L = json.loads(f.read_text())
         if not L.get("players"):
+            skipped_no_players.append(f.name)
             continue
         img = cv2.imread(str(pathlib.Path(a.images) / L["image"]))
+        if img is None:
+            missing_images.append(L["image"])
+            continue
         res = calibrate(img)
         if "H" not in res:
             calib_fail.append((L["image"], res["error"]))
@@ -150,6 +155,11 @@ if __name__ == "__main__":
             x1, y1, x2, y2 = map(int, d.box)
             cv2.rectangle(vis, (x1, y1), (x2, y2), (120, 120, 120), 1)
         cv2.imwrite(str(out / f"{stem}_pipeline_overlay.jpg"), vis)
+
+    if skipped_no_players:
+        print(f"\nskipped {len(skipped_no_players)} labels with no players: {skipped_no_players}")
+    if missing_images:
+        print(f"missing {len(missing_images)} images: {missing_images}")
 
     print(f"\nAUTO CALIBRATION FAILED on {len(calib_fail)}/{len(calib_fail) + len(per_img)} images: {calib_fail}" if calib_fail else
           f"\nauto calibration succeeded on all {len(per_img)} images")
