@@ -2,6 +2,7 @@
 
   python scripts/evaluate_detection.py --configs yolo:1x1 yolo:2x2 fastsam:2x2 --device auto
   python scripts/evaluate_detection.py --configs oracle          # harness self-test: should be perfect
+    python scripts/evaluate_detection.py --configs yolo:2x2:0.15 --yolo-split-refine --device auto
 
 config = <model>:<cols>x<rows>[:<conf>]   model in {yolo, fastsam, oracle}, e.g. yolo:2x2:0.15
 Outputs (in --out): summary.csv, per_player.csv, and per-image overlays + field comparison diagrams.
@@ -42,6 +43,18 @@ if __name__ == "__main__":
     ap.add_argument("--configs", nargs="+", default=["yolo:1x1", "yolo:2x2"])
     ap.add_argument("--device", default="auto")
     ap.add_argument("--yolo-weights", default="yolov8s.pt")
+    ap.add_argument("--yolo-split-refine", action="store_true",
+                    help="run a second YOLO pass on suspiciously large boxes to split merged players")
+    ap.add_argument("--yolo-split-width-ratio", type=float, default=1.8,
+                    help="flag if box width exceeds this multiple of local expected width")
+    ap.add_argument("--yolo-split-area-ratio", type=float, default=2.2,
+                    help="flag if box area exceeds this multiple of local expected area")
+    ap.add_argument("--yolo-split-expand", type=float, default=0.30,
+                    help="expand suspicious box by this fraction before second pass")
+    ap.add_argument("--yolo-split-conf", type=float, default=None,
+                    help="YOLO confidence for split pass (default: 0.7 * base conf, floored at 0.05)")
+    ap.add_argument("--yolo-split-max-boxes", type=int, default=8,
+                    help="max suspicious boxes to refine per image")
     ap.add_argument("--fastsam-weights", default="FastSAM-s.pt")
     ap.add_argument("--text-prompt", default=None)
     ap.add_argument("--out", default="outputs/eval")
@@ -64,7 +77,14 @@ if __name__ == "__main__":
         conf = float(parts[2]) if len(parts) > 2 else None
         cols, rows_ = (int(v) for v in t.split("x"))
         if name not in models and name != "oracle":
-            models[name] = (YoloDetector(a.yolo_weights, device=a.device) if name == "yolo"
+            models[name] = (YoloDetector(a.yolo_weights, device=a.device,
+                                         split_refine=a.yolo_split_refine,
+                                         split_width_ratio=a.yolo_split_width_ratio,
+                                         split_area_ratio=a.yolo_split_area_ratio,
+                                         split_expand=a.yolo_split_expand,
+                                         split_conf=a.yolo_split_conf,
+                                         split_max_boxes=a.yolo_split_max_boxes)
+                            if name == "yolo"
                             else FastSamDetector(a.fastsam_weights, device=a.device, text_prompt=a.text_prompt))
             defaults[name] = models[name].conf
         if name in models and conf is not None:
