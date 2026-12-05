@@ -44,6 +44,18 @@ if __name__ == "__main__":
     ap.add_argument("--yolo-weights", default="yolov8s.pt")
     ap.add_argument("--fastsam-weights", default="FastSAM-s.pt")
     ap.add_argument("--text-prompt", default=None)
+    ap.add_argument("--use-pipeline-filters", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--sideline-margin", type=float, default=2.0,
+                    help="drop detections whose foot is within this many yards of either sideline")
+    ap.add_argument("--use-length-filter", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--field-x-min", type=float, default=-60.0,
+                    help="minimum field-x bound in yards for length filter")
+    ap.add_argument("--field-x-max", type=float, default=60.0,
+                    help="maximum field-x bound in yards for length filter")
+    ap.add_argument("--field-x-margin", type=float, default=0.0,
+                    help="extra margin (yards) added to field-x bounds")
+    ap.add_argument("--no-sanity", action="store_true",
+                    help="turn OFF shape sanity filter")
     ap.add_argument("--out", default="outputs/eval")
     a = ap.parse_args()
 
@@ -71,12 +83,27 @@ if __name__ == "__main__":
             models[name].conf = conf
         elif name in models:
             models[name].conf = defaults[name]
+        if name in models:
+            models[name].sideline_margin = a.sideline_margin
+            models[name].use_sanity_filter = not a.no_sanity
+            models[name].field_x_min = a.field_x_min
+            models[name].field_x_max = a.field_x_max
+            models[name].field_x_margin = a.field_x_margin
         dfs, fp_dfs = [], []
+        side_drop_total, len_drop_total, sanity_drop_total = 0, 0, 0
         for L in labels:
             img = cv2.imread(str(pathlib.Path(a.images) / L["image"]))
             if img is None:
                 print(f"  missing image {L['image']}, skipping"); continue
-            dets = oracle_dets(L) if name == "oracle" else models[name].detect(img, tiles=(cols, rows_))
+            if name == "oracle":
+                dets = oracle_dets(L)
+            else:
+                H = np.array(L["H_img_to_field"], float)
+                dets = models[name].detect(img, tiles=(cols, rows_), H_field=H)
+                stats = getattr(models[name], "last_filter_stats", {})
+                side_drop_total += int(stats.get("sideline_dropped", 0))
+                len_drop_total += int(stats.get("length_dropped", 0))
+                sanity_drop_total += int(stats.get("sanity_dropped", 0))
             df, fp_df, pairs, det_field = evaluate_image(dets, L)
             dfs.append(df); fp_dfs.append(fp_df)
             tag = f"{pathlib.Path(L['image']).stem}_{name}_{cols}x{rows_}"
@@ -88,6 +115,10 @@ if __name__ == "__main__":
         fps.insert(0, "config", cfg)
         all_rows.append(big); all_fps.append(fps)
         summ = summarize(big, len(fps))
+        if name != "oracle":
+            summ["sideline_dropped"] = int(side_drop_total)
+            summ["length_dropped"] = int(len_drop_total)
+            summ["sanity_dropped"] = int(sanity_drop_total)
         if len(fps):
             summ["fp_near_a_player"] = int((fps["kind"] != "isolated").sum())
             summ["fp_isolated"] = int((fps["kind"] == "isolated").sum())

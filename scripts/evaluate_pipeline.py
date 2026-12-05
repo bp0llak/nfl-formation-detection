@@ -17,7 +17,7 @@ from scipy.optimize import linear_sum_assignment
 from src.detection import YoloDetector, FastSamDetector
 from src.autocalib import calibrate
 from src.calibration import project
-from src.filters import filter_detections, drop_sideline, sanity_filter
+from src.filters import filter_detections
 from src.teams import cluster_teams
 from src.render import draw_diagram, draw_comparison
 
@@ -91,6 +91,9 @@ if __name__ == "__main__":
     ap.add_argument("--thr", type=float, default=3.0)
     ap.add_argument("--team-feature", default="palette"); ap.add_argument("--team-algo", default="kmeans")
     ap.add_argument("--sideline-margin", type=float, default=2.0, help="drop detections whose foot is within this many yards of a sideline (0 = off)")
+    ap.add_argument("--field-x-min", type=float, default=-60.0, help="minimum field-x bound in yards for length filter")
+    ap.add_argument("--field-x-max", type=float, default=60.0, help="maximum field-x bound in yards for length filter")
+    ap.add_argument("--field-x-margin", type=float, default=0.0, help="extra margin (yards) added to field-x bounds")
     ap.add_argument("--no-sanity", action="store_true", help="turn OFF the shape sanity filter (sliver / flat / edge-fragment boxes)")
     ap.add_argument("--use-filter", action="store_true", help="draw diagrams from filtered detections (filter is OFF by default: it removed real players)")
     ap.add_argument("--out", default="outputs/pipeline")
@@ -100,6 +103,11 @@ if __name__ == "__main__":
     cols, rows_ = (int(v) for v in t.split("x"))
     det = YoloDetector(a.yolo_weights, device=a.device) if name == "yolo" else FastSamDetector(device=a.device)
     det.frag_contain = a.frag_contain
+    det.sideline_margin = a.sideline_margin
+    det.use_sanity_filter = not a.no_sanity
+    det.field_x_min = a.field_x_min
+    det.field_x_max = a.field_x_max
+    det.field_x_margin = a.field_x_margin
     import src.teams as _teams; _teams.TURF_MODE = a.turf_mode
     if len(parts) > 2:
         det.conf = float(parts[2])
@@ -127,9 +135,11 @@ if __name__ == "__main__":
             continue
         lm_px = np.array([l["px"] for l in L["landmarks"]]); lm_f = np.array([l["field"] for l in L["landmarks"]])
         off = float(np.median(lm_f[:, 0] - project(res["H"], lm_px)[:, 0]))
-        dets = det.detect(img, tiles=(cols, rows_))
-        dets, side_dropped = drop_sideline(dets, res["H"], a.sideline_margin)
-        dets, sanity_dropped = ([d for d in dets], []) if a.no_sanity else sanity_filter(dets, img.shape)
+        dets = det.detect(img, tiles=(cols, rows_), H_field=res["H"])
+        fstats = getattr(det, "last_filter_stats", {})
+        side_dropped = int(fstats.get("sideline_dropped", 0))
+        len_dropped = int(fstats.get("length_dropped", 0))
+        sanity_dropped = int(fstats.get("sanity_dropped", 0))
         kept, dropped = filter_detections(img, dets, res["H"])
         for key, ds in (("no_filter", dets), ("filter", kept)):
             df, nfp, pf, labels = score_image(ds, img, res["H"], off, L, a.thr, a.team_feature, a.team_algo)
@@ -144,16 +154,13 @@ if __name__ == "__main__":
         draw_diagram([dict(field=q.tolist(), team="offense" if l == 0 else ("defense" if l == 1 else "other")) for q, l in zip(pf, labels) if l >= 0 or l == -2],
                      out / f"{stem}_pipeline.png", title=f"{stem}: pipeline output (team colors arbitrary)")
         dropped_reasons = pd.Series([r for _, r in dropped]).value_counts().to_dict() if dropped else {}
-        per_img.append(dict(image=L["image"], dets=len(dets), kept=len(kept), sideline_dropped=len(side_dropped),
-                        sanity_dropped=pd.Series([r for _, r in sanity_dropped]).value_counts().to_dict() if sanity_dropped else {},
+        per_img.append(dict(image=L["image"], dets=len(dets), kept=len(kept), sideline_dropped=side_dropped,
+                        length_dropped=len_dropped, sanity_dropped=sanity_dropped,
                         others=int((labels == -2).sum()), dropped=dropped_reasons))
         vis = img.copy()
         for d, l in zip(shown, labels):
             x1, y1, x2, y2 = map(int, d.box)
             cv2.rectangle(vis, (x1, y1), (x2, y2), {0: (0, 0, 220), 1: (230, 140, 0)}.get(int(l), (160, 160, 160)), 2)
-        for d in side_dropped:
-            x1, y1, x2, y2 = map(int, d.box)
-            cv2.rectangle(vis, (x1, y1), (x2, y2), (120, 120, 120), 1)
         cv2.imwrite(str(out / f"{stem}_pipeline_overlay.jpg"), vis)
 
     if skipped_no_players:

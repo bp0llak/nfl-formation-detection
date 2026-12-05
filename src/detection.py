@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from .device import resolve_device, describe_device
+from .filters import drop_sideline, drop_field_length, sanity_filter
 
 
 @dataclass
@@ -38,7 +39,7 @@ def field_roi(img: np.ndarray, min_green_frac: float = 0.15):
     return int(rows.min()), int(rows.max()) + 1, green
 
 
-def make_tiles(W: int, H: int, cols: int, rows: int, overlap: float = 0.25):
+def make_tiles(W: int, H: int, cols: int, rows: int, overlap: float = 0.55):
     """Create overlapping tiles with overlap variable as the amount of overlap"""
     tw = W / (cols - (cols - 1) * overlap)
     th = H / (rows - (rows - 1) * overlap)
@@ -62,7 +63,7 @@ def _contain(a, b) -> float:
     return inter / m if m > 0 else 0.0
 
 
-def nms(dets: List[Detection], iou_thr=0.5, contain_thr=0.8) -> List[Detection]:
+def nms(dets: List[Detection], iou_thr=0.7, contain_thr=0.95) -> List[Detection]:
     """Sorts detections by score and only keeps a box if its IOU with anothe box is less than
     iou_thr and IOS less than contain_thr"""
     keep: List[Detection] = []
@@ -97,9 +98,15 @@ class BaseDetector:
     def _infer(self, crop: np.ndarray) -> List[Detection]:  # boxes in crop coords
         raise NotImplementedError
 
-    frag_contain = 0.5   # set to 1.0 to disable fragment suppression
+    frag_contain = 0.75   # set to 1.0 to disable fragment suppression
+    sideline_margin = 2.0
+    use_sanity_filter = True
+    use_length_filter = True
+    field_x_min = -60.0
+    field_x_max = 60.0
+    field_x_margin = 0.0
 
-    def detect(self, img, crop_to_field=True, tiles: Tuple[int, int] = (1, 1)) -> List[Detection]:
+    def detect(self, img, crop_to_field=True, tiles: Tuple[int, int] = (1, 1), H_field=None) -> List[Detection]:
         y0, y1, _ = field_roi(img) if crop_to_field else (0, img.shape[0], None)
         sub = img[y0:y1]
         H, W = sub.shape[:2]
@@ -109,7 +116,24 @@ class BaseDetector:
                 x1, a, x2, b = d.box
                 out.append(Detection((x1 + tx0, a + ty0 + y0, x2 + tx0, b + ty0 + y0), d.score))
         out = nms(out) if (tiles[0] * tiles[1] > 1) else out
-        return suppress_fragments(out, self.frag_contain)
+        out = suppress_fragments(out, self.frag_contain)
+
+        side_dropped = len_dropped = sanity_dropped = 0
+        if H_field is not None:
+            out, side = drop_sideline(out, H_field, self.sideline_margin)
+            side_dropped = len(side)
+            if self.use_length_filter:
+                out, leng = drop_field_length(out, H_field, self.field_x_min, self.field_x_max, self.field_x_margin)
+                len_dropped = len(leng)
+            if self.use_sanity_filter:
+                out, san = sanity_filter(out, img.shape)
+                sanity_dropped = len(san)
+        self.last_filter_stats = {
+            "sideline_dropped": side_dropped,
+            "length_dropped": len_dropped,
+            "sanity_dropped": sanity_dropped,
+        }
+        return out
 
 
 class YoloDetector(BaseDetector):

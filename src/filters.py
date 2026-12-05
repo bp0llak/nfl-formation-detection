@@ -71,6 +71,23 @@ def drop_sideline(dets, H, margin_yd=2.0):
     return kept, dropped
 
 
+def drop_field_length(dets, H, min_x=-60.0, max_x=60.0, margin_yd=0.0):
+    """Remove detections whose FOOT projects outside field length bounds in yards.
+
+    With the repo's field frame (x from midfield), full field including end zones is
+    typically [-60, +60]. `margin_yd` expands the accepted interval.
+    Returns (kept, dropped).
+    """
+    if not dets:
+        return [], []
+    lo, hi = float(min_x) - float(margin_yd), float(max_x) + float(margin_yd)
+    kept, dropped = [], []
+    for d in dets:
+        fx = project(H, [d.foot])[0, 0]
+        (dropped if (fx < lo or fx > hi) else kept).append(d)
+    return kept, dropped
+
+
 def sanity_filter(dets, img_shape, rules=("aspect", "edge"), min_aspect=0.2, max_aspect=2.6, edge_px=2, edge_h_frac=0.5):
     """Shape-only sanity checks (no appearance cues, so they are safe for real players). Returns (kept, dropped).
       aspect : width/height outside [min_aspect, max_aspect]. Standing players are ~0.3-0.7 and crouched linemen up to
