@@ -55,6 +55,96 @@ def per_image_table(D, fp_map):
     return pd.DataFrame(rows)
 
 
+def build_run_summary(D, fp_total, thr, mode_name):
+    """Run-level metrics suitable for a single CSV row per mode.
+
+    Positive class here is a labeled player that should be recovered.
+    TN is not well-defined for open-world detection, so it is reported as NaN.
+    """
+    vis = D[~D["occluded"]]
+    found = D[D["within_thr"]]
+    tp_visible = int(vis["within_thr"].sum())
+    fn_visible = int((~vis["within_thr"]).sum())
+    tp_team_visible = int(vis["success"].sum())
+    fn_team_visible = int((~vis["success"]).sum())
+    tn = np.nan
+    precision_visible = tp_visible / max(tp_visible + int(fp_total), 1)
+    recall_visible = tp_visible / max(tp_visible + fn_visible, 1)
+    f1_visible = 2 * precision_visible * recall_visible / max(precision_visible + recall_visible, 1e-12)
+    precision_team_visible = tp_team_visible / max(tp_team_visible + int(fp_total), 1)
+    recall_team_visible = tp_team_visible / max(tp_team_visible + fn_team_visible, 1)
+    f1_team_visible = 2 * precision_team_visible * recall_team_visible / max(precision_team_visible + recall_team_visible, 1e-12)
+    return dict(
+        mode=mode_name,
+        threshold_yd=float(thr),
+        players_total=int(len(D)),
+        players_visible=int(len(vis)),
+        players_occluded=int(D["occluded"].sum()),
+        tp_visible=tp_visible,
+        fp=int(fp_total),
+        fn_visible=fn_visible,
+        tn=tn,
+        precision_visible=precision_visible,
+        recall_visible=recall_visible,
+        f1_visible=f1_visible,
+        tp_team_visible=tp_team_visible,
+        fp_team_assumed=int(fp_total),
+        fn_team_visible=fn_team_visible,
+        tn_team=np.nan,
+        precision_team_visible=precision_team_visible,
+        recall_team_visible=recall_team_visible,
+        f1_team_visible=f1_team_visible,
+        success_rate_all=float(D["success"].mean()),
+        success_rate_visible=float(vis["success"].mean()) if len(vis) else np.nan,
+        within_thr_rate_visible=float(vis["within_thr"].mean()) if len(vis) else np.nan,
+        team_accuracy_found=float(found["team_ok"].dropna().mean()) if len(found) else np.nan,
+        mean_error_yd=float(D["err_yd"].mean()) if "err_yd" in D else np.nan,
+        median_error_yd=float(D["err_yd"].median()) if "err_yd" in D else np.nan,
+    )
+
+
+def build_per_image_stats(D, fp_map, thr, mode_name):
+    """One row per image with confusion-style counts and useful rates."""
+    rows = []
+    for image, g in D.groupby("image", sort=False):
+        vis = g[~g["occluded"]]
+        found_vis = vis[vis["within_thr"]]
+        tp = int(vis["within_thr"].sum())
+        fn = int((~vis["within_thr"]).sum())
+        fp = int(fp_map.get(image, 0))
+        tn = np.nan
+        tp_team = int(vis["success"].sum())
+        fn_team = int((~vis["success"]).sum())
+        precision = tp / max(tp + fp, 1)
+        recall = tp / max(tp + fn, 1)
+        f1 = 2 * precision * recall / max(precision + recall, 1e-12)
+        rows.append(dict(
+            mode=mode_name,
+            image=image,
+            threshold_yd=float(thr),
+            players_total=int(len(g)),
+            players_visible=int(len(vis)),
+            players_occluded=int(g["occluded"].sum()),
+            tp_visible=tp,
+            fp=fp,
+            fn_visible=fn,
+            tn=tn,
+            precision_visible=precision,
+            recall_visible=recall,
+            f1_visible=f1,
+            tp_team_visible=tp_team,
+            fn_team_visible=fn_team,
+            success_rate_all=float(g["success"].mean()),
+            success_rate_visible=float(vis["success"].mean()) if len(vis) else np.nan,
+            within_thr_rate_visible=float(vis["within_thr"].mean()) if len(vis) else np.nan,
+            team_accuracy_found=float(found_vis["team_ok"].dropna().mean()) if len(found_vis) else np.nan,
+            mean_error_yd=float(g["err_yd"].mean()) if "err_yd" in g else np.nan,
+            median_error_yd=float(g["err_yd"].median()) if "err_yd" in g else np.nan,
+            all_visible_ok=bool(vis["success"].all()),
+        ))
+    return pd.DataFrame(rows)
+
+
 def score_image(dets, img, H_auto, off, L, thr, team_feature, team_algo):
     """Returns (per_player_df, n_fp, field_pts, labels)."""
     gt = L["players"]
@@ -81,6 +171,19 @@ def score_image(dets, img, H_auto, off, L, thr, team_feature, team_algo):
     return pd.DataFrame(rows), len(dets) - len(pairs), pf, labels
 
 
+def drop_field_length_after_offset(dets, H_auto, off, min_x=-60.0, max_x=60.0, margin_yd=0.0):
+    """Drop detections whose projected FOOT x falls outside [min_x, max_x] after x-offset is applied."""
+    if not dets:
+        return [], []
+    lo, hi = float(min_x) - float(margin_yd), float(max_x) + float(margin_yd)
+    feet = np.array([d.foot for d in dets], float)
+    fx = project(H_auto, feet)[:, 0] + float(off)
+    kept, dropped = [], []
+    for d, x in zip(dets, fx):
+        (dropped if (x < lo or x > hi) else kept).append(d)
+    return kept, dropped
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--labels", default="data/labels"); ap.add_argument("--images", default="data/selected")
@@ -97,6 +200,7 @@ if __name__ == "__main__":
     ap.add_argument("--no-sanity", action="store_true", help="turn OFF the shape sanity filter (sliver / flat / edge-fragment boxes)")
     ap.add_argument("--use-filter", action="store_true", help="draw diagrams from filtered detections (filter is OFF by default: it removed real players)")
     ap.add_argument("--out", default="outputs/pipeline")
+    ap.add_argument("--report-name", default="run_report.txt", help="text report file written under --out")
     a = ap.parse_args()
     out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)
     parts = a.config.split(":"); name, t = parts[0], (parts[1] if len(parts) > 1 else "1x1")
@@ -117,6 +221,11 @@ if __name__ == "__main__":
     fp_img = {"no_filter": {}, "filter": {}}
     calib_fail, per_img = [], []
     skipped_no_players, missing_images = [], []
+    report_lines = []
+
+    def report(msg=""):
+        report_lines.append(str(msg))
+
     for f in sorted(pathlib.Path(a.labels).glob("*.json")):
         L = json.loads(f.read_text())
         if not L.get("players"):
@@ -140,6 +249,7 @@ if __name__ == "__main__":
         side_dropped = int(fstats.get("sideline_dropped", 0))
         len_dropped = int(fstats.get("length_dropped", 0))
         sanity_dropped = int(fstats.get("sanity_dropped", 0))
+        dets, len_post_dropped = drop_field_length_after_offset(dets, res["H"], off, a.field_x_min, a.field_x_max, a.field_x_margin)
         kept, dropped = filter_detections(img, dets, res["H"])
         for key, ds in (("no_filter", dets), ("filter", kept)):
             df, nfp, pf, labels = score_image(ds, img, res["H"], off, L, a.thr, a.team_feature, a.team_algo)
@@ -155,7 +265,7 @@ if __name__ == "__main__":
                      out / f"{stem}_pipeline.png", title=f"{stem}: pipeline output (team colors arbitrary)")
         dropped_reasons = pd.Series([r for _, r in dropped]).value_counts().to_dict() if dropped else {}
         per_img.append(dict(image=L["image"], dets=len(dets), kept=len(kept), sideline_dropped=side_dropped,
-                        length_dropped=len_dropped, sanity_dropped=sanity_dropped,
+                        length_dropped=len_dropped, length_post_offset_dropped=len(len_post_dropped), sanity_dropped=sanity_dropped,
                         others=int((labels == -2).sum()), dropped=dropped_reasons))
         vis = img.copy()
         for d, l in zip(shown, labels):
@@ -164,29 +274,49 @@ if __name__ == "__main__":
         cv2.imwrite(str(out / f"{stem}_pipeline_overlay.jpg"), vis)
 
     if skipped_no_players:
-        print(f"\nskipped {len(skipped_no_players)} labels with no players: {skipped_no_players}")
+        report(f"\nskipped {len(skipped_no_players)} labels with no players: {skipped_no_players}")
     if missing_images:
-        print(f"missing {len(missing_images)} images: {missing_images}")
+        report(f"missing {len(missing_images)} images: {missing_images}")
 
-    print(f"\nAUTO CALIBRATION FAILED on {len(calib_fail)}/{len(calib_fail) + len(per_img)} images: {calib_fail}" if calib_fail else
-          f"\nauto calibration succeeded on all {len(per_img)} images")
+    report(f"\nAUTO CALIBRATION FAILED on {len(calib_fail)}/{len(calib_fail) + len(per_img)} images: {calib_fail}" if calib_fail else
+           f"\nauto calibration succeeded on all {len(per_img)} images")
     for key in ("no_filter", "filter"):
         D = pd.concat(results[key], ignore_index=True)
         vis = D[~D["occluded"]]
         by_img = vis.groupby("image")["success"].all()
         n = len(D)
-        print(f"\n=== {key} ===")
-        print(f"players {n} | success (found within {a.thr:g} yd AND right team): {D['success'].mean():.3f}")
-        print(f"VISIBLE-feet players {len(vis)} | success {vis['success'].mean():.3f} | within {a.thr:g} yd only {vis['within_thr'].mean():.3f}")
-        print(f"images where ALL visible players are correct: {int(by_img.sum())}/{len(by_img)}")
-        print(f"false positives total {fps[key]} | team accuracy of found offense/defense players: {D['team_ok'].dropna().mean():.3f}")
-        print(f"error of found players (yd): mean {D['err_yd'].mean():.2f}")
+        report(f"\n=== {key} ===")
+        report(f"players {n} | success (found within {a.thr:g} yd AND right team): {D['success'].mean():.3f}")
+        report(f"VISIBLE-feet players {len(vis)} | success {vis['success'].mean():.3f} | within {a.thr:g} yd only {vis['within_thr'].mean():.3f}")
+        report(f"images where ALL visible players are correct: {int(by_img.sum())}/{len(by_img)}")
+        report(f"false positives total {fps[key]} | team accuracy of found offense/defense players: {D['team_ok'].dropna().mean():.3f}")
+        report(f"error of found players (yd): mean {D['err_yd'].mean():.2f}")
         k, nv = int(vis["success"].sum()), len(vis)
         gi = vis.groupby("image", sort=False)["success"].agg(["sum", "count"])
         lo, hi = wilson(k, nv); blo, bhi = image_bootstrap(gi["sum"], gi["count"])
-        print(f"visible success {k}/{nv} = {k / nv:.3f} | 95% CI Wilson [{lo:.3f}, {hi:.3f}] (players independent) | frame-bootstrap [{blo:.3f}, {bhi:.3f}] (use this one)")
-    print("\nper-image breakdown (no filter): why a frame is not 'all visible correct'")
-    print(per_image_table(pd.concat(results["no_filter"], ignore_index=True), fp_img["no_filter"]).to_string(index=False))
-    print("\nper-image filter activity:"); print(pd.DataFrame(per_img).to_string(index=False))
-    pd.concat(results["filter"]).to_csv(out / "per_player_filter.csv", index=False)
-    pd.concat(results["no_filter"]).to_csv(out / "per_player_no_filter.csv", index=False)
+        report(f"visible success {k}/{nv} = {k / nv:.3f} | 95% CI Wilson [{lo:.3f}, {hi:.3f}] (players independent) | frame-bootstrap [{blo:.3f}, {bhi:.3f}] (use this one)")
+    report("\nper-image breakdown (no filter): why a frame is not 'all visible correct'")
+    report(per_image_table(pd.concat(results["no_filter"], ignore_index=True), fp_img["no_filter"]).to_string(index=False))
+    report("\nper-image filter activity:")
+    report(pd.DataFrame(per_img).to_string(index=False))
+    D_filter = pd.concat(results["filter"], ignore_index=True)
+    D_no_filter = pd.concat(results["no_filter"], ignore_index=True)
+    D_filter.to_csv(out / "per_player_filter.csv", index=False)
+    D_no_filter.to_csv(out / "per_player_no_filter.csv", index=False)
+
+    run_summary = pd.DataFrame([
+        build_run_summary(D_no_filter, fps["no_filter"], a.thr, "no_filter"),
+        build_run_summary(D_filter, fps["filter"], a.thr, "filter"),
+    ])
+    run_summary.to_csv(out / "run_summary.csv", index=False)
+
+    per_image_stats = pd.concat([
+        build_per_image_stats(D_no_filter, fp_img["no_filter"], a.thr, "no_filter"),
+        build_per_image_stats(D_filter, fp_img["filter"], a.thr, "filter"),
+    ], ignore_index=True)
+    per_image_filter = pd.DataFrame(per_img)
+    if not per_image_filter.empty:
+        per_image_stats = per_image_stats.merge(per_image_filter, on="image", how="left")
+    per_image_stats.to_csv(out / "per_image_stats.csv", index=False)
+
+    (out / a.report_name).write_text("\n".join(report_lines) + "\n")
